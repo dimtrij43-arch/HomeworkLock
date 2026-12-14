@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -198,6 +200,7 @@ private fun StepContent(
 @Composable
 fun AppPicker(vm: VM) {
     val selected by vm.selected.collectAsState()
+    val pendings by vm.pendings.collectAsState()
     var q: String by remember { mutableStateOf("") }
     val focusManager = LocalFocusManager.current
     LaunchedEffect(Unit) { vm.loadInstalled() }
@@ -218,14 +221,19 @@ fun AppPicker(vm: VM) {
         LazyColumn {
             items(vm.installed.filter { a -> a.label.contains(q, true) }, key = { a -> a.pkg }) { a ->
                 val on = selected.any { s -> s.pkg == a.pkg }
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AppIcon(a.pkg)
-                    Spacer(Modifier.width(12.dp))
-                    Text(a.label, Modifier.weight(1f))
-                    Checkbox(checked = on, onCheckedChange = { c -> vm.toggleApp(a, c) })
+                val locked = on && vm.strictFor(a.pkg)
+                val pend = pendings.firstOrNull { p -> p.type == "REMOVE" && p.pkg == a.pkg }
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        AppIcon(a.pkg)
+                        Spacer(Modifier.width(12.dp))
+                        Text(a.label, Modifier.weight(1f))
+                        if (locked) {
+                            Icon(Icons.Default.Lock, "Заблокировано", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.outline)
+                        }
+                        Checkbox(checked = on, enabled = !locked, onCheckedChange = { c -> vm.toggleApp(a, c) })
+                    }
+                    if (pend != null) PendingBadge(pend, vm.now) { vm.cancelPending("REMOVE", a.pkg) }
                 }
             }
         }
@@ -236,20 +244,28 @@ fun AppPicker(vm: VM) {
 @Composable
 fun Timers(vm: VM) {
     val apps by vm.selected.collectAsState()
+    val pendings by vm.pendings.collectAsState()
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items(apps, key = { a -> a.pkg }) { a ->
+            val locked = vm.strictFor(a.pkg)
+            val pend = pendings.firstOrNull { p -> p.type == "LIMIT" && p.pkg == a.pkg }
             HwCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         AppIcon(a.pkg)
                         Spacer(Modifier.width(12.dp))
                         Text(a.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        if (locked) {
+                            Icon(Icons.Default.Lock, "Заблокировано", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.outline)
+                        }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Без ограничения по времени", Modifier.weight(1f))
                         Switch(
                             checked = a.limitMinutes == 0,
-                            onCheckedChange = { on -> vm.setLimit(a.pkg, if (on) 0 else 30) }
+                            // включить «без ограничения» = увеличить лимит → запрещено при Strict Lock
+                            enabled = a.limitMinutes == 0 || !locked,
+                            onCheckedChange = { on -> vm.requestLimit(a.pkg, if (on) 0 else 30) }
                         )
                     }
                     AnimatedVisibility(visible = a.limitMinutes > 0) {
@@ -258,16 +274,24 @@ fun Timers(vm: VM) {
                             horizontalArrangement = Arrangement.Center,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            FilledTonalIconButton(onClick = { vm.setLimit(a.pkg, (a.limitMinutes - 5).coerceAtLeast(5)) }) {
+                            FilledTonalIconButton(onClick = { vm.requestLimit(a.pkg, (a.limitMinutes - 5).coerceAtLeast(5)) }) {
                                 Icon(Icons.Default.KeyboardArrowDown, "-5")
                             }
                             val h = a.limitMinutes / 60
                             val m = a.limitMinutes % 60
                             Text("  $h ч $m мин  ", style = MaterialTheme.typography.titleLarge)
-                            FilledTonalIconButton(onClick = { vm.setLimit(a.pkg, (a.limitMinutes + 5).coerceAtMost(720)) }) {
+                            FilledTonalIconButton(
+                                onClick = { vm.requestLimit(a.pkg, (a.limitMinutes + 5).coerceAtMost(720)) },
+                                enabled = !locked
+                            ) {
                                 Icon(Icons.Default.KeyboardArrowUp, "+5")
                             }
                         }
+                    }
+                    if (pend != null) {
+                        val target = if (pend.value == 0) "без ограничения" else "${pend.value / 60} ч ${pend.value % 60} мин"
+                        Text("Запрошено: $target", style = MaterialTheme.typography.bodySmall)
+                        PendingBadge(pend, vm.now) { vm.cancelPending("LIMIT", a.pkg) }
                     }
                 }
             }

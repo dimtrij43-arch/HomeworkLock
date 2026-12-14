@@ -190,6 +190,84 @@ object Perms {
     fun batteryIntent(c: Context) = Intent(AS.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${c.packageName}"))
 }
 
+// ---------- «Замок от самого себя» ----------
+enum class Req { APPLIED, DENIED, QUEUED }
+
+object Guard {
+    const val COOLDOWN = 24L * 3600_000L
+
+    private fun eff(limit: Int) = if (limit == 0) Int.MAX_VALUE else limit   // 0 = без таймера = максимум
+
+    /** Strict Lock: есть невыполненные ДЗ, ночной режим или (для pkg) исчерпан лимит. До онбординга не действует. */
+    suspend fun strict(pkg: String?): Boolean {
+        val s = Graph.prefs.flow.first()
+        if (!s.onboarded) return false
+        if (Policy.isNight()) return true
+        if (Graph.db.tasks().pending() > 0) return true
+        if (pkg != null) {
+            val a = Graph.db.apps().get(pkg)
+            if (a != null && a.limitMinutes > 0 && Usage.usedToday(Graph.ctx, pkg) >= a.limitMinutes * 60_000L) return true
+        }
+        return false
+    }
+
+    private suspend fun onboarded() = Graph.prefs.flow.first().onboarded
+
+    suspend fun removeApp(pkg: String): Req {
+        if (!onboarded()) { Graph.db.apps().remove(pkg); return Req.APPLIED }
+        if (strict(pkg)) return Req.DENIED
+        Graph.prefs.addPending("REMOVE", pkg, 0, System.currentTimeMillis() + COOLDOWN)
+        return Req.QUEUED
+    }
+
+    suspend fun setLimit(pkg: String, newLimit: Int): Req {
+        val a = Graph.db.apps().get(pkg) ?: return Req.APPLIED
+        val increase = eff(newLimit) > eff(a.limitMinutes)
+        if (!increase || !onboarded()) {
+            Graph.db.apps().setLimit(pkg, newLimit)           // уменьшение — сразу
+            Graph.prefs.cancelPending("LIMIT", pkg)
+            return Req.APPLIED
+        }
+        if (strict(pkg)) return Req.DENIED
+        Graph.prefs.addPending("LIMIT", pkg, newLimit, System.currentTimeMillis() + COOLDOWN)
+        return Req.QUEUED
+    }
+
+    suspend fun vacation(on: Boolean): Req {
+        if (!on || !onboarded()) {
+            Graph.prefs.setVacation(on)
+            Graph.prefs.cancelPending("VACATION", "-")
+            return Req.APPLIED
+        }
+        if (strict(null)) return Req.DENIED
+        Graph.prefs.addPending("VACATION", "-", 1, System.currentTimeMillis() + COOLDOWN)
+        return Req.QUEUED
+    }
+
+    suspend fun deleteTask(t: TaskEntity): Req {
+        if (!t.done && onboarded() && strict(null)) return Req.DENIED
+        Graph.db.tasks().delete(t)
+        return Req.APPLIED
+    }
+
+    /** Применяет изменения, у которых истекли 24 часа (если в этот момент нет Strict Lock). */
+    suspend fun applyDue() {
+        val s = Graph.prefs.flow.first()
+        val now = System.currentTimeMillis()
+        for (raw in s.pending) {
+            val p = Pending.parse(raw) ?: continue
+            if (p.at > now) continue
+            if (strict(if (p.pkg == "-") null else p.pkg)) continue
+            when (p.type) {
+                "REMOVE" -> Graph.db.apps().remove(p.pkg)
+                "LIMIT" -> Graph.db.apps().setLimit(p.pkg, p.value)
+                "VACATION" -> Graph.prefs.setVacation(true)
+            }
+            Graph.prefs.cancelPending(p.type, p.pkg)
+        }
+    }
+}
+
 class AdminReceiver : DeviceAdminReceiver() {
     override fun onDisableRequested(context: Context, intent: Intent): CharSequence =
         "Отключение защиты недоступно, пока не выполнены домашние задания."

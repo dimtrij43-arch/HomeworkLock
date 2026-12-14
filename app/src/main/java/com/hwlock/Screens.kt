@@ -170,7 +170,10 @@ fun TaskCard(t: TaskEntity, vm: VM, editable: Boolean = true, onEdit: () -> Unit
             }
             if (editable) {
                 IconButton(onClick = onEdit) { Icon(Icons.Default.Edit, "Изменить") }
-                IconButton(onClick = { vm.delete(t) }) { Icon(Icons.Default.Delete, "Удалить") }
+                val canDelete = t.done || !vm.strictFor(null)
+        IconButton(onClick = { vm.requestDelete(t) }, enabled = canDelete) {
+            Icon(if (canDelete) Icons.Default.Delete else Icons.Default.Lock, "Удалить")
+        }
             }
         }
     }
@@ -236,14 +239,18 @@ private fun TaskRow(t: TaskEntity, vm: VM, onEdit: () -> Unit) {
             }
         }
         IconButton(onClick = onEdit) { Icon(Icons.Default.Edit, "Изменить") }
-        IconButton(onClick = { vm.delete(t) }) { Icon(Icons.Default.Delete, "Удалить") }
+        val canDelete = t.done || !vm.strictFor(null)
+        IconButton(onClick = { vm.requestDelete(t) }, enabled = canDelete) {
+            Icon(if (canDelete) Icons.Default.Delete else Icons.Default.Lock, "Удалить")
+        }
     }
 }
 
 @Composable
 private fun StatusCard(
     title: String, done: Int, total: Int, progress: Float, red: Boolean,
-    vacation: Boolean, onVacation: (Boolean) -> Unit
+    vacation: Boolean, onVacation: (Boolean) -> Unit,
+    vacationEnabled: Boolean, pending: Pending?, nowMs: Long, onCancel: () -> Unit
 ) {
     HwCard(
         Modifier.fillMaxWidth(),
@@ -261,8 +268,10 @@ private fun StatusCard(
             )
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
                 Text("Выходной / Каникулы", Modifier.weight(1f))
-                Switch(checked = vacation, onCheckedChange = onVacation)
+                if (!vacationEnabled) Icon(Icons.Default.Lock, null, Modifier.size(18.dp).padding(end = 4.dp))
+                Switch(checked = vacation, onCheckedChange = onVacation, enabled = vacationEnabled)
             }
+            if (pending != null) PendingBadge(pending, nowMs, onCancel)
         }
     }
 }
@@ -321,6 +330,7 @@ fun MainScreen(vm: VM, onArchive: () -> Unit, onSettings: () -> Unit) {
     val tasks by vm.tasks.collectAsState()
     val apps by vm.selected.collectAsState()
     val set = s ?: return
+    val pendings by vm.pendings.collectAsState()
     var dialog by remember { mutableStateOf<TaskEntity?>(null) }
     var adding by remember { mutableStateOf(false) }
     val done = tasks.count { t -> t.done }
@@ -332,7 +342,8 @@ fun MainScreen(vm: VM, onArchive: () -> Unit, onSettings: () -> Unit) {
     val emergency = set.emergencyUntil > nowTick
     val locked = !free && !emergency && tasks.any { t -> !t.done }
     val red = night || locked
-
+    val strictGlobal = vm.strictFor(null)
+    val vacPending = pendings.firstOrNull { p -> p.type == "VACATION" }
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) vm.refresh() }
@@ -372,8 +383,15 @@ fun MainScreen(vm: VM, onArchive: () -> Unit, onSettings: () -> Unit) {
                 }
             }
             item {
-                StatusCard(title, done, tasks.size, progress, red, set.vacation) { v -> vm.setVacation(v) }
+                StatusCard(
+                    title, done, tasks.size, progress, red, set.vacation,
+                    onVacation = { v -> vm.requestVacation(v) },
+                    vacationEnabled = set.vacation || !strictGlobal,
+                    pending = vacPending, nowMs = nowTick,
+                    onCancel = { vm.cancelPending("VACATION", "-") }
+                )
             }
+            if (strictGlobal) item { StrictBanner() }
             if (wide) {
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
@@ -415,7 +433,11 @@ val DAYS = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 fun SettingsScreen(vm: VM, onBack: () -> Unit, onMesh: () -> Unit, onApps: () -> Unit) {
     val s by vm.settings.collectAsState()
     val set = s ?: return
+    val pendings by vm.pendings.collectAsState()
+    val strictGlobal = vm.strictFor(null)
+    val vacPending = pendings.firstOrNull { p -> p.type == "VACATION" }
     Page("Настройки", onBack, scroll = true) {
+        if (strictGlobal) { StrictBanner(); Spacer(Modifier.height(12.dp)) }
         Text("Выходные дни", style = MaterialTheme.typography.titleMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DAYS.forEachIndexed { i, d ->
@@ -429,8 +451,14 @@ fun SettingsScreen(vm: VM, onBack: () -> Unit, onMesh: () -> Unit, onApps: () ->
         }
         Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Режим каникул", Modifier.weight(1f))
-            Switch(checked = set.vacation, onCheckedChange = { v -> vm.setVacation(v) })
+            if (!set.vacation && strictGlobal) Icon(Icons.Default.Lock, null, Modifier.size(18.dp).padding(end = 4.dp))
+            Switch(
+                checked = set.vacation,
+                onCheckedChange = { v -> vm.requestVacation(v) },
+                enabled = set.vacation || !strictGlobal
+            )
         }
+        if (vacPending != null) PendingBadge(vacPending, vm.now) { vm.cancelPending("VACATION", "-") }
         Button(onClick = onApps, modifier = Modifier.fillMaxWidth()) { Text("Приложения и таймеры") }
         Spacer(Modifier.height(8.dp))
         Button(onClick = onMesh, modifier = Modifier.fillMaxWidth()) {
@@ -449,7 +477,40 @@ fun SettingsScreen(vm: VM, onBack: () -> Unit, onMesh: () -> Unit, onApps: () ->
 @Composable
 fun AppsSettings(vm: VM, onBack: () -> Unit) {
     Page("Приложения и таймеры", onBack) {
+        if (vm.strictFor(null)) { StrictBanner(); Spacer(Modifier.height(8.dp)) }
         Box(Modifier.weight(1f)) { AppPicker(vm) }
         Box(Modifier.weight(1f)) { Timers(vm) }
+    }
+}
+
+
+@Composable
+fun StrictBanner() {
+    HwCard(Modifier.fillMaxWidth(), container = MaterialTheme.colorScheme.errorContainer) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Lock, null, tint = MaterialTheme.colorScheme.error)
+            Spacer(Modifier.width(12.dp))
+            Text(
+                "Изменение и удаление заблокировано до выполнения всех ДЗ и окончания ночного режима (06:00)",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+        }
+    }
+}
+
+@Composable
+fun PendingBadge(p: Pending, nowMs: Long, onCancel: () -> Unit) {
+    val left = (p.at - nowMs).coerceAtLeast(0L)
+    val h = left / 3_600_000L
+    val m = (left / 60_000L) % 60
+    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "Будет разблокировано через %02d:%02d".format(h, m),
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.tertiary
+        )
+        TextButton(onClick = onCancel) { Text("Отменить") }
     }
 }

@@ -1,9 +1,21 @@
 package com.hwlock
 
 import android.content.Context
-import androidx.datastore.preferences.core.*
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import androidx.room.*
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Delete
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.RoomDatabase
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.time.LocalDate
@@ -64,8 +76,20 @@ data class Settings(
     val name: String = "", val email: String = "", val onboarded: Boolean = false,
     val weekend: Set<Int> = setOf(7),  // 1=Пн … 7=Вс
     val vacation: Boolean = false,
-    val emergencyDay: String = "", val emergencyUntil: Long = 0, val meshToken: String = ""
+    val emergencyDay: String = "", val emergencyUntil: Long = 0, val meshToken: String = "",
+    val pending: Set<String> = emptySet()   // отложенные ослабления: "TYPE|pkg|value|unlockAtMillis"
 )
+
+/** Отложенное на 24 часа изменение (pendingUnlockTimestamp = [at]). */
+data class Pending(val type: String, val pkg: String, val value: Int, val at: Long) {
+    companion object {
+        fun parse(s: String): Pending? {
+            val p = s.split("|")
+            if (p.size != 4) return null
+            return Pending(p[0], p[1], p[2].toIntOrNull() ?: 0, p[3].toLongOrNull() ?: return null)
+        }
+    }
+}
 
 class Prefs(private val ctx: Context) {
     private val NAME = stringPreferencesKey("name")
@@ -76,12 +100,14 @@ class Prefs(private val ctx: Context) {
     private val ED = stringPreferencesKey("em_day")
     private val EU = longPreferencesKey("em_until")
     private val TOKEN = stringPreferencesKey("mesh_token")
+    private val PENDING = stringSetPreferencesKey("pending")
 
     val flow: Flow<Settings> = ctx.ds.data.map { p ->
         Settings(
             p[NAME] ?: "", p[EMAIL] ?: "", p[ONB] ?: false,
             p[WEEKEND]?.mapNotNull { it.toIntOrNull() }?.toSet() ?: setOf(7),
-            p[VAC] ?: false, p[ED] ?: "", p[EU] ?: 0L, p[TOKEN] ?: ""
+            p[VAC] ?: false, p[ED] ?: "", p[EU] ?: 0L, p[TOKEN] ?: "",
+            p[PENDING] ?: emptySet()
         )
     }
 
@@ -90,6 +116,17 @@ class Prefs(private val ctx: Context) {
     suspend fun setWeekend(s: Set<Int>) = ctx.ds.edit { it[WEEKEND] = s.map { d -> d.toString() }.toSet() }
     suspend fun setVacation(v: Boolean) = ctx.ds.edit { it[VAC] = v }
     suspend fun setToken(t: String) = ctx.ds.edit { it[TOKEN] = t }
+
+    suspend fun addPending(type: String, pkg: String, value: Int, at: Long) = ctx.ds.edit {
+        val cur = (it[PENDING] ?: emptySet()).filterNot { e -> e.startsWith("$type|$pkg|") }.toMutableSet()
+        cur.add("$type|$pkg|$value|$at")
+        it[PENDING] = cur
+    }
+
+    suspend fun cancelPending(type: String, pkg: String) = ctx.ds.edit {
+        val cur = it[PENDING] ?: emptySet()
+        it[PENDING] = cur.filterNot { e -> e.startsWith("$type|$pkg|") }.toSet()
+    }
 
     /** Экстренный доступ: 1 раз в сутки, 5 минут. */
     suspend fun useEmergency(): Boolean {

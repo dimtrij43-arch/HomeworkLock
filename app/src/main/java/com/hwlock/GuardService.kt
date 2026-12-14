@@ -5,6 +5,9 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -44,11 +47,11 @@ class GuardService : AccessibilityService() {
         try {
             super.onServiceConnected()
             loop?.cancel()
-            // Непрерывный тикер: каждые 2 с, пока экран включён, проверяем активное приложение.
             loop = scope.launch {
                 while (isActive) {
                     delay(2000)
                     try {
+                        Guard.applyDue()   // применяем отложенные на 24 ч изменения
                         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
                         if (!pm.isInteractive) continue
                         val p = foregroundPackage()
@@ -65,7 +68,6 @@ class GuardService : AccessibilityService() {
 
     private fun ignored(p: String) = p.contains("inputmethod") || p == "com.android.systemui"
 
-    /** rootInActiveWindow → UsageStats за последние 5 секунд → последнее известное окно. */
     private fun foregroundPackage(): String? {
         val root = try { rootInActiveWindow?.packageName?.toString() } catch (t: Throwable) { null }
         if (!root.isNullOrEmpty() && !ignored(root)) return root
@@ -119,6 +121,28 @@ class GuardService : AccessibilityService() {
         if (hit) main.post { try { performGlobalAction(GLOBAL_ACTION_HOME) } catch (_: Throwable) {} }
     }
 
+    /** Кратковременный аудиофокус: плеер (YouTube и др.) ставится на паузу; фокус освобождается через 500 мс. */
+    private fun pauseMedia() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener { }
+                .build()
+            am.requestAudioFocus(req)
+            main.postDelayed({
+                try { am.abandonAudioFocusRequest(req) } catch (_: Throwable) {}
+            }, 500)
+        } catch (t: Throwable) {
+            Log.e(tag, "audio focus", t)
+        }
+    }
+
     private suspend fun safeCheck(pkg: String) {
         try {
             if (pkg.isEmpty() || pkg == packageName) return
@@ -127,21 +151,25 @@ class GuardService : AccessibilityService() {
             val now = System.currentTimeMillis()
             if (now - lastLock < 1500) return    // кулдаун 1.5 с вместо запоминания пакета
             lastLock = now
-            // 1) сворачиваем заблокированное приложение (без перехода в PiP), 2) через ~200 мс показываем блокировщик
             main.post {
-                try { performGlobalAction(GLOBAL_ACTION_HOME) } catch (_: Throwable) {}
+                // 0 мс: пауза медиа → BACK; +100 мс: HOME; +150 мс после HOME: экран блокировки
+                pauseMedia()
+                try { performGlobalAction(GLOBAL_ACTION_BACK) } catch (_: Throwable) {}
+                main.postDelayed({
+                    try { performGlobalAction(GLOBAL_ACTION_HOME) } catch (_: Throwable) {}
+                }, 100)
+                main.postDelayed({
+                    try {
+                        val i = Intent(applicationContext, LockActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                            .putExtra("reason", v.name)
+                            .putExtra("pkg", pkg)
+                        applicationContext.startActivity(i)
+                    } catch (t: Throwable) {
+                        Log.e(tag, "start LockActivity", t)
+                    }
+                }, 250)
             }
-            main.postDelayed({
-                try {
-                    val i = Intent(applicationContext, LockActivity::class.java)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                        .putExtra("reason", v.name)
-                        .putExtra("pkg", pkg)
-                    applicationContext.startActivity(i)
-                } catch (t: Throwable) {
-                    Log.e(tag, "start LockActivity", t)
-                }
-            }, 200)
         } catch (t: Throwable) {
             Log.e(tag, "check", t)
         }
