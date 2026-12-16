@@ -12,11 +12,35 @@ android {
         applicationId = "com.hwlock"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
+        // Каждая сборка в GitHub Actions получает больший versionCode: номер запуска + 100
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1) + 100
         versionName = "1.0"
     }
+
+    // Постоянный ключ из переменных окружения; без них (локальная сборка) — стандартный debug-ключ
+    val keystoreFile = file("release-key.jks")
+    val keystorePassword: String? = System.getenv("KEYSTORE_PASSWORD")
+    val useKeystore = keystorePassword != null && keystoreFile.exists()
+
+    signingConfigs {
+        if (useKeystore) {
+            create("persistent") {
+                storeFile = keystoreFile
+                storePassword = keystorePassword
+                keyAlias = System.getenv("KEY_ALIAS") ?: "focusguard"
+                keyPassword = System.getenv("KEY_PASSWORD") ?: keystorePassword
+            }
+        }
+    }
+
     buildTypes {
-        release { isMinifyEnabled = false }
+        debug {
+            if (useKeystore) signingConfig = signingConfigs.getByName("persistent")
+        }
+        release {
+            isMinifyEnabled = false
+            signingConfig = if (useKeystore) signingConfigs.getByName("persistent") else signingConfigs.getByName("debug")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
