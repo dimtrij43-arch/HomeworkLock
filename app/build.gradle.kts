@@ -19,16 +19,16 @@ android {
 
     // Постоянный ключ из переменных окружения; без них (локальная сборка) — стандартный debug-ключ
     val keystoreFile = file("release-key.jks")
-    val keystorePassword: String? = System.getenv("KEYSTORE_PASSWORD")
-    val useKeystore = keystorePassword != null && keystoreFile.exists()
+    val keystorePassword: String? = System.getenv("KEYSTORE_PASSWORD")?.trim()
+    val useKeystore = !keystorePassword.isNullOrEmpty() && keystoreFile.exists()
 
     signingConfigs {
         if (useKeystore) {
             create("persistent") {
                 storeFile = keystoreFile
                 storePassword = keystorePassword
-                keyAlias = System.getenv("KEY_ALIAS") ?: "focusguard"
-                keyPassword = System.getenv("KEY_PASSWORD") ?: keystorePassword
+                keyAlias = (System.getenv("KEY_ALIAS") ?: "focusguard").trim()
+                keyPassword = (System.getenv("KEY_PASSWORD") ?: keystorePassword).trim()
             }
         }
     }
