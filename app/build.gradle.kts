@@ -27,8 +27,8 @@ android {
             create("persistent") {
                 storeFile = keystoreFile
                 storePassword = keystorePassword
-                keyAlias = (System.getenv("KEY_ALIAS") ?: "focusguard").trim()
-                keyPassword = (System.getenv("KEY_PASSWORD") ?: keystorePassword).trim()
+                keyAlias = (System.getenv("KEY_ALIAS") ?: "focusguard")?.trim()
+                keyPassword = (System.getenv("KEY_PASSWORD") ?: keystorePassword)?.trim()
             }
         }
     }
